@@ -1,0 +1,222 @@
+{
+  "id": "password-spray-detection",
+  "title": "Password Spray: Simulate, Detect, Defend",
+  "summary": "Generate controlled authentication failures against a synthetic API, identify the spray pattern in JSON telemetry, enable a rate-limiting control, and verify the defensive outcome.",
+  "category": "Identity",
+  "difficulty": "beginner",
+  "duration_minutes": 30,
+  "status": "reviewed",
+  "mode": "attack-and-defense",
+  "risk": "controlled",
+  "mitre": ["T1110.003"],
+  "learning_objectives": [
+    "Explain how password spraying differs from password guessing against one account.",
+    "Recognize a single source attempting one password across many usernames.",
+    "Write and tune a threshold-based detector using synthetic authentication logs.",
+    "Apply rate limiting and validate that the simulated behavior is blocked.",
+    "Connect preventive controls with investigation and response actions."
+  ],
+  "requirements": [
+    "Docker Engine 24+ with Docker Compose v2",
+    "Approximately 250 MB free disk space for the Python base image",
+    "A terminal opened at the Sentinel project root",
+    "No external target, credentials, or network is required"
+  ],
+  "scope": {
+    "environment": "Docker Compose private bridge network",
+    "allowed_targets": ["auth-api:8080"],
+    "prohibited": [
+      "Changing the simulator target to an external host",
+      "Using real usernames or passwords",
+      "Running credential tools against non-lab services",
+      "Adding stealth, evasion, persistence, or destructive behavior"
+    ],
+    "data_classification": "synthetic"
+  },
+  "topology": [
+    {"id": "operator", "label": "Learner", "kind": "operator"},
+    {"id": "simulator", "label": "Spray simulator", "kind": "service"},
+    {"id": "auth", "label": "Synthetic auth API", "kind": "service"},
+    {"id": "logs", "label": "JSON auth log", "kind": "telemetry"},
+    {"id": "detector", "label": "Threshold detector", "kind": "detector"}
+  ],
+  "connections": [
+    {"source": "operator", "target": "simulator", "label": "starts"},
+    {"source": "simulator", "target": "auth", "label": "lab login attempts"},
+    {"source": "auth", "target": "logs", "label": "writes events"},
+    {"source": "logs", "target": "detector", "label": "analyzes"}
+  ],
+  "steps": [
+    {
+      "id": "verify-scope",
+      "phase": "prepare",
+      "title": "Verify the isolated scope",
+      "description": "Review the Compose topology before starting it. The authentication service has no published host port, and the simulator rejects targets other than auth-api, localhost, or 127.0.0.1.",
+      "commands": [
+        {
+          "label": "Open the lab and inspect Compose",
+          "command": "cd labs/password-spray-detection\ndocker compose config",
+          "shell": "bash",
+          "explanation": "Renders the final Compose configuration so you can verify the private network, volumes, images, and fixed service names before execution."
+        }
+      ],
+      "expected": [
+        "The rendered configuration contains auth-api, simulator, and detector services.",
+        "auth-api has no ports section and is reachable only as auth-api:8080 inside the lab network."
+      ],
+      "safety_note": "Do not add a public port or replace the simulator target."
+    },
+    {
+      "id": "start-target",
+      "phase": "prepare",
+      "title": "Build and start the synthetic authentication API",
+      "description": "Build the small standard-library Python images and start only the target service. Authentication events are written to a disposable Docker volume.",
+      "commands": [
+        {
+          "label": "Build reviewed lab images",
+          "command": "docker compose build",
+          "shell": "bash",
+          "explanation": "Builds the target, simulator, and detector from the scripts stored in this lab directory."
+        },
+        {
+          "label": "Start the target",
+          "command": "docker compose up -d auth-api\ndocker compose ps",
+          "shell": "bash",
+          "explanation": "Starts the lab-only authentication API and displays its health state."
+        }
+      ],
+      "expected": [
+        "The auth-api container becomes healthy.",
+        "No service is exposed on a host or public interface."
+      ],
+      "safety_note": "The first build may download the official Python base image."
+    },
+    {
+      "id": "simulate-spray",
+      "phase": "simulate",
+      "title": "Generate the password-spray pattern",
+      "description": "The simulator submits the same synthetic password for twelve synthetic usernames. It is deliberately limited to the Compose service name and emits no stealth or evasion behavior.",
+      "commands": [
+        {
+          "label": "Run the bounded simulator",
+          "command": "docker compose run --rm simulator",
+          "shell": "bash",
+          "explanation": "Generates twelve lab login attempts from the source label training-workstation against auth-api:8080."
+        }
+      ],
+      "expected": [
+        "Twelve HTTP 401 responses are printed.",
+        "Every attempt uses the same synthetic password pattern across a different username.",
+        "The simulator exits after the fixed user list is exhausted."
+      ],
+      "safety_note": "The simulator enforces a hostname allowlist and must remain on the private lab network."
+    },
+    {
+      "id": "observe-events",
+      "phase": "observe",
+      "title": "Inspect authentication telemetry",
+      "description": "Review the target log and identify the fields needed for detection: timestamp, source, username, outcome, and whether the preventive control blocked the request.",
+      "commands": [
+        {
+          "label": "Read normalized JSON events",
+          "command": "docker compose exec auth-api sh -c 'cat /logs/auth.jsonl'",
+          "shell": "bash",
+          "explanation": "Shows the telemetry produced by the synthetic target without accessing a host file or external service."
+        }
+      ],
+      "expected": [
+        "Each line is a JSON object with event_type auth_attempt.",
+        "The source remains training-workstation while the username changes.",
+        "success and blocked are false before the defense is enabled."
+      ]
+    },
+    {
+      "id": "run-detector",
+      "phase": "detect",
+      "title": "Detect fan-out across identities",
+      "description": "Run the transparent detector. It groups failures by source and alerts when one source reaches five or more unique usernames inside sixty seconds.",
+      "commands": [
+        {
+          "label": "Analyze the lab log",
+          "command": "docker compose run --rm detector",
+          "shell": "bash",
+          "explanation": "Reads the shared lab log volume, computes unique-user fan-out, and prints the exact source and usernames that crossed the threshold."
+        }
+      ],
+      "expected": [
+        "A PASSWORD_SPRAY signal is printed for training-workstation.",
+        "unique_users is at least 5 and lists only synthetic identities.",
+        "The detector explains its threshold and time window."
+      ]
+    },
+    {
+      "id": "enable-control",
+      "phase": "defend",
+      "title": "Enable rate limiting and repeat",
+      "description": "Recreate the target with the training control enabled, clear only the disposable lab log, and repeat the same simulation to compare outcomes.",
+      "commands": [
+        {
+          "label": "Recreate target with control enabled",
+          "command": "ENFORCE_RATE_LIMIT=true docker compose up -d --force-recreate auth-api",
+          "shell": "bash",
+          "explanation": "Enables the target's source-and-identity fan-out control without changing the fixed lab target."
+        },
+        {
+          "label": "Reset disposable telemetry and rerun",
+          "command": "docker compose exec auth-api sh -c ': > /logs/auth.jsonl'\ndocker compose run --rm simulator",
+          "shell": "bash",
+          "explanation": "Creates a clean comparison and reruns the same bounded event generator."
+        }
+      ],
+      "expected": [
+        "Initial attempts return 401, then later attempts return HTTP 429.",
+        "Later events contain blocked true and outcome rate_limited.",
+        "The control limits fan-out while preserving evidence for investigation."
+      ],
+      "safety_note": "This training limiter is illustrative; production identity controls require distributed state, trusted source attribution, careful thresholds, and exception handling."
+    },
+    {
+      "id": "validate-defense",
+      "phase": "validate",
+      "title": "Validate detection and response decisions",
+      "description": "Confirm that telemetry still detects the pattern and records preventive action. Then connect the signal to production-safe response: source investigation, account review, MFA, legacy-authentication controls, and session revocation when compromise is confirmed.",
+      "commands": [
+        {
+          "label": "Run detector after control",
+          "command": "docker compose run --rm detector",
+          "shell": "bash",
+          "explanation": "Verifies that blocked events remain visible and the behavioral signal can still be investigated."
+        }
+      ],
+      "expected": [
+        "The detector reports the source, unique identity count, and blocked event count.",
+        "The learner can explain why rate limiting complements rather than replaces detection, MFA, and incident response."
+      ]
+    },
+    {
+      "id": "clean-lab",
+      "phase": "cleanup",
+      "title": "Destroy the disposable environment",
+      "description": "Remove all lab containers, the private network, and the volume containing synthetic logs.",
+      "commands": [
+        {
+          "label": "Remove lab resources",
+          "command": "docker compose down --volumes --remove-orphans",
+          "shell": "bash",
+          "explanation": "Deletes containers, the private lab network, and generated authentication telemetry."
+        }
+      ],
+      "expected": [
+        "All lab containers and volumes are removed.",
+        "docker compose ps shows no running lab services."
+      ]
+    }
+  ],
+  "defensive_takeaways": [
+    "Password-spray detection should correlate one source or device with many distinct identities, not only failures per account.",
+    "Rate limiting, MFA, smart lockout, disabling legacy authentication, and password hygiene are complementary controls.",
+    "Preserve authentication, device, network, and session telemetry for investigation.",
+    "Tune thresholds with service-account behavior, shared egress addresses, VPNs, and identity-provider architecture in mind.",
+    "A blocked attempt is still security-relevant evidence and should remain observable."
+  ]
+}

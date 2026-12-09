@@ -1,0 +1,44 @@
+name: sentinel-password-spray-lab
+
+services:
+  auth-api:
+    build: ./target
+    environment:
+      PORT: "8080"
+      LOG_PATH: /logs/auth.jsonl
+      ENFORCE_RATE_LIMIT: "${ENFORCE_RATE_LIMIT:-false}"
+      RATE_LIMIT_THRESHOLD: "5"
+      RATE_LIMIT_WINDOW: "60"
+    volumes:
+      - auth-logs:/logs
+    networks:
+      - lab-only
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  simulator:
+    build: ./simulator
+    command: ["python", "simulate.py", "--target", "http://auth-api:8080"]
+    depends_on:
+      auth-api:
+        condition: service_healthy
+    networks:
+      - lab-only
+
+  detector:
+    build: ./detector
+    command: ["python", "detect.py", "/logs/auth.jsonl", "--threshold", "5", "--window", "60"]
+    volumes:
+      - auth-logs:/logs:ro
+    networks:
+      - lab-only
+
+networks:
+  lab-only:
+    internal: true
+
+volumes:
+  auth-logs:
