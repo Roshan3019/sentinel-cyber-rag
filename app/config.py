@@ -16,6 +16,12 @@ def _default_data_dir() -> Path:
     return _PROJECT_ROOT / "data"
 
 
+def _default_max_file_mb() -> int:
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        return 4
+    return 20
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="RAG_",
@@ -28,6 +34,11 @@ class Settings(BaseSettings):
     data_dir: Path = Field(default_factory=_default_data_dir)
     labs_dir: Path = Field(default_factory=lambda: _PROJECT_ROOT / "labs")
     enable_labs: bool = True
+
+    # Storage backend: auto | sqlite | supabase
+    storage_backend: str = "auto"
+    supabase_url: str = ""
+    supabase_key: str = ""
 
     # LLM provider: auto, groq, gemini, openai, ollama, or none
     llm_provider: str = "auto"
@@ -43,11 +54,19 @@ class Settings(BaseSettings):
     embedding_provider: str = "ollama"
     chunk_size: int = Field(default=1400, ge=500, le=5000)
     chunk_overlap: int = Field(default=220, ge=0, le=1000)
-    max_file_mb: int = Field(default=20, ge=1, le=200)
+    max_file_mb: int = Field(default_factory=_default_max_file_mb, ge=1, le=200)
     default_top_k: int = Field(default=5, ge=1, le=10)
     max_top_k: int = Field(default=10, ge=1, le=20)
     temperature: float = Field(default=0.15, ge=0, le=1)
     request_timeout: float = Field(default=90, ge=5, le=600)
+
+    @field_validator("storage_backend")
+    @classmethod
+    def validate_storage_backend(cls, value: str) -> str:
+        value = value.lower().strip()
+        if value not in {"auto", "sqlite", "supabase"}:
+            raise ValueError("storage_backend must be auto, sqlite, or supabase")
+        return value
 
     @field_validator("llm_provider")
     @classmethod
@@ -74,12 +93,28 @@ class Settings(BaseSettings):
 
     def model_post_init(self, __context: object) -> None:
         # Allow standard non-prefixed env vars as convenient fallbacks on cloud hosts.
+        if not self.supabase_url:
+            self.supabase_url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+        if not self.supabase_key:
+            self.supabase_key = (
+                os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+                or os.environ.get("SUPABASE_KEY", "").strip()
+                or os.environ.get("SUPABASE_ANON_KEY", "").strip()
+            )
         if not self.groq_api_key:
             self.groq_api_key = os.environ.get("GROQ_API_KEY", "").strip()
         if not self.gemini_api_key:
             self.gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
         if not self.openai_api_key:
             self.openai_api_key = os.environ.get("OPENAI_API_KEY", "").strip()
+
+    @property
+    def resolved_storage_backend(self) -> str:
+        if self.storage_backend != "auto":
+            return self.storage_backend
+        if self.supabase_url and self.supabase_key:
+            return "supabase"
+        return "sqlite"
 
     @property
     def resolved_llm_provider(self) -> str:

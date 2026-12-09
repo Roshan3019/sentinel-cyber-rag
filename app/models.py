@@ -70,6 +70,8 @@ class HealthResponse(BaseModel):
     status: str
     ollama: bool
     llm_provider: str = "ollama"
+    storage_backend: str = "sqlite"
+    max_file_mb: int = 20
     chat_model: str
     embedding_provider: str
     document_count: int

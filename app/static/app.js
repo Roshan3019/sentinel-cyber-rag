@@ -33,9 +33,28 @@ function node(tag, className = '', text = '') {
   return element;
 }
 
+function getWorkspaceId() {
+  const key = 'sentinel-workspace-id';
+  try {
+    let id = localStorage.getItem(key);
+    if (!id) {
+      id = (crypto?.randomUUID ? crypto.randomUUID() : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+      localStorage.setItem(key, id);
+    }
+    return id;
+  } catch (_) {
+    return 'default';
+  }
+}
+
 async function api(path, options = {}) {
-  const response = await fetch(path, options);
+  const headers = new Headers(options.headers || {});
+  headers.set('X-Workspace-ID', getWorkspaceId());
+  const response = await fetch(path, { ...options, headers });
   if (!response.ok) {
+    if (response.status === 413) {
+      throw new Error(`File exceeds the server upload limit (max ${state.health?.max_file_mb || 4} MB per file).`);
+    }
     let detail = `Request failed (${response.status})`;
     try { const body = await response.json(); detail = body.detail || detail; } catch (_) {}
     if (Array.isArray(detail)) detail = detail.map(item => item.msg).join(', ');
@@ -158,18 +177,38 @@ function renderContextDocuments() {
 
 async function uploadFiles(files) {
   if (!files?.length) return;
-  const form = new FormData(); [...files].forEach(file => form.append('files', file));
-  els.uploadProgress.classList.remove('hidden'); els.uploadText.textContent = `Indexing ${files.length} file${files.length > 1 ? 's' : ''}…`;
+  const maxMb = state.health?.max_file_mb || 4;
+  const maxBytes = maxMb * 1024 * 1024;
+  const fileList = [...files];
+  const oversized = fileList.filter(file => file.size > maxBytes);
+  if (oversized.length) {
+    showToast(`${oversized[0].name} exceeds the ${maxMb} MB limit`, true);
+    els.fileInput.value = '';
+    return;
+  }
+
+  els.uploadProgress.classList.remove('hidden');
+  let indexed = 0;
+  const failed = [];
   try {
-    const result = await api('/api/documents', { method: 'POST', body: form });
-    const indexed = result.items.filter(item => item.status === 'indexed').length;
-    const failed = result.items.filter(item => item.status === 'error');
+    for (let i = 0; i < fileList.length; i += 1) {
+      const file = fileList[i];
+      els.uploadText.textContent = `Indexing ${i + 1}/${fileList.length}: ${file.name}…`;
+      const form = new FormData();
+      form.append('files', file);
+      const result = await api('/api/documents', { method: 'POST', body: form });
+      for (const item of result.items || []) {
+        if (item.status === 'indexed') indexed += 1;
+        else if (item.status === 'error') failed.push(item);
+      }
+    }
     els.uploadText.textContent = `${indexed} indexed${failed.length ? ` · ${failed.length} failed` : ''}`;
     if (failed.length) showToast(failed.map(item => `${item.filename}: ${item.message}`).join(' · '), true);
     else showToast(indexed ? 'Knowledge base updated' : 'Sources already indexed');
     await Promise.all([loadDocuments(), refreshHealth()]);
   } catch (error) {
-    els.uploadText.textContent = 'Indexing failed'; showToast(error.message, true);
+    els.uploadText.textContent = 'Indexing failed';
+    showToast(error.message, true);
   } finally {
     els.fileInput.value = '';
     setTimeout(() => els.uploadProgress.classList.add('hidden'), 4500);

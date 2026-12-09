@@ -93,14 +93,38 @@ def test_sample_document_ingest_and_query(tmp_path: Path):
 
 
 def test_cloud_llm_provider_resolution(tmp_path: Path):
-    groq_settings = Settings(data_dir=tmp_path, groq_api_key="test-key")
+    groq_settings = Settings(_env_file=None, data_dir=tmp_path, groq_api_key="test-key")
     assert groq_settings.resolved_llm_provider == "groq"
     assert groq_settings.active_chat_model == "llama-3.3-70b-versatile"
 
-    gemini_settings = Settings(data_dir=tmp_path, gemini_api_key="test-key")
+    gemini_settings = Settings(_env_file=None, data_dir=tmp_path, gemini_api_key="test-key")
     assert gemini_settings.resolved_llm_provider == "gemini"
     assert gemini_settings.active_chat_model == "gemini-2.5-flash"
 
-    openai_settings = Settings(data_dir=tmp_path, openai_api_key="test-key")
+    openai_settings = Settings(_env_file=None, data_dir=tmp_path, openai_api_key="test-key")
     assert openai_settings.resolved_llm_provider == "openai"
     assert openai_settings.active_chat_model == "gpt-4o-mini"
+
+
+def test_workspace_isolation(tmp_path: Path):
+    settings = Settings(
+        data_dir=tmp_path,
+        labs_dir=Path(__file__).parents[1] / "labs",
+        embedding_provider="tfidf",
+        llm_provider="none",
+    )
+    app = create_app(build_container(settings))
+    with TestClient(app) as client:
+        res_a = client.post("/api/documents/sample", headers={"X-Workspace-ID": "user-a"})
+        assert res_a.status_code == 200
+        assert res_a.json()["items"][0]["status"] == "indexed"
+
+        docs_a = client.get("/api/documents", headers={"X-Workspace-ID": "user-a"}).json()
+        docs_b = client.get("/api/documents", headers={"X-Workspace-ID": "user-b"}).json()
+        assert len(docs_a) == 1
+        assert len(docs_b) == 0
+
+        # User B can upload the same document into their own workspace without duplicate conflict
+        res_b = client.post("/api/documents/sample", headers={"X-Workspace-ID": "user-b"})
+        assert res_b.status_code == 200
+        assert res_b.json()["items"][0]["status"] == "indexed"

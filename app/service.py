@@ -32,7 +32,9 @@ class RAGService:
         self.settings = settings
         self.labs = labs
 
-    async def ingest(self, filename: str, data: bytes) -> IngestItem:
+    async def ingest(
+        self, filename: str, data: bytes, *, workspace_id: str = "default"
+    ) -> IngestItem:
         safe_name = Path(filename or "document.txt").name[:255]
         if not data:
             return IngestItem(filename=safe_name, status="error", message="The file is empty")
@@ -44,7 +46,7 @@ class RAGService:
             )
 
         digest = hashlib.sha256(data).hexdigest()
-        duplicate = self.db.find_document_by_hash(digest)
+        duplicate = self.db.find_document_by_hash(digest, workspace_id=workspace_id)
         if duplicate:
             return IngestItem(
                 filename=safe_name,
@@ -84,6 +86,7 @@ class RAGService:
             media_type=parsed.media_type,
             char_count=parsed.char_count,
             chunks=chunk_records,
+            workspace_id=workspace_id,
         )
 
         semantic_indexed = await self.retriever.index_chunks(chunk_records)
@@ -99,6 +102,7 @@ class RAGService:
             "ingest",
             "success",
             {"document_id": document_id, "sha256": digest, "chunks": len(pieces)},
+            workspace_id=workspace_id,
         )
         return IngestItem(
             filename=safe_name,
@@ -107,7 +111,9 @@ class RAGService:
             message=message,
         )
 
-    async def query(self, request: QueryRequest) -> ChatResponse:
+    async def query(
+        self, request: QueryRequest, *, workspace_id: str = "default"
+    ) -> ChatResponse:
         started = time.perf_counter()
         query_fingerprint = hashlib.sha256(request.question.encode()).hexdigest()[:16]
         lab_title: str | None = None
@@ -127,6 +133,7 @@ class RAGService:
                     query_fingerprint,
                     "The selected lab does not exist or is not enabled.",
                     "Choose a reviewed lab from the lab catalog before using educational lab mode.",
+                    workspace_id=workspace_id,
                 )
 
         decision = assess_query(
@@ -142,11 +149,12 @@ class RAGService:
                 query_fingerprint,
                 decision.reason or "Request blocked by policy",
                 decision.safe_response or "This request is outside the selected mode's scope.",
+                workspace_id=workspace_id,
             )
 
         top_k = min(request.top_k or self.settings.default_top_k, self.settings.max_top_k)
         document_results, retrieval_mode = await self.retriever.search(
-            request.question, top_k, request.document_ids
+            request.question, top_k, request.document_ids, workspace_id=workspace_id
         )
         document_sources = [
             {
@@ -218,6 +226,7 @@ class RAGService:
                 "model": model_name,
                 "retrieval": retrieval_mode,
             },
+            workspace_id=workspace_id,
         )
         return ChatResponse(
             answer=answer,
@@ -236,6 +245,8 @@ class RAGService:
         query_fingerprint: str,
         reason: str,
         response: str,
+        *,
+        workspace_id: str = "default",
     ) -> ChatResponse:
         self.db.audit(
             "query",
@@ -246,6 +257,7 @@ class RAGService:
                 "lab_id": request.lab_id,
                 "reason": reason,
             },
+            workspace_id=workspace_id,
         )
         return ChatResponse(
             answer=response,
@@ -263,7 +275,7 @@ class RAGService:
         compact = " ".join(text.split())
         return compact if len(compact) <= limit else compact[: limit - 1].rstrip() + "…"
 
-    async def ingest_sample(self) -> IngestItem:
+    async def ingest_sample(self, *, workspace_id: str = "default") -> IngestItem:
         sample_md = """# Sentinel Sample Advisory: Cloud Identity Password Spray & Token Abuse
 
 ## Incident Summary
@@ -284,7 +296,11 @@ Between 02:14 UTC and 02:48 UTC, perimeter authentication telemetry recorded dis
 - **Immediate Containment**: Revoke active refresh tokens and sessions for impacted accounts; disable the unverified OAuth app enterprise-wide; rotate compromised passwords.
 - **Preventive Hardening**: Enforce FIDO2/WebAuthn phishing-resistant MFA, block legacy authentication protocols (IMAP/POP/SMTP AUTH), require admin approval for all third-party OAuth consent, and apply IP-based + identity-fan-out rate limiting.
 """
-        return await self.ingest("sample-identity-advisory.md", sample_md.encode("utf-8"))
+        return await self.ingest(
+            "sample-identity-advisory.md",
+            sample_md.encode("utf-8"),
+            workspace_id=workspace_id,
+        )
 
     @staticmethod
     def _retrieval_fallback(

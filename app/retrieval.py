@@ -87,9 +87,13 @@ class HybridRetriever:
         return scores / maximum if maximum > 0 else scores
 
     def _cached_lexical_scores(
-        self, query: str, chunks: list[dict], document_ids: list[str] | None = None
+        self,
+        query: str,
+        chunks: list[dict],
+        document_ids: list[str] | None = None,
+        workspace_id: str = "default",
     ) -> np.ndarray:
-        cache_key = tuple(sorted(document_ids or ()))
+        cache_key = (workspace_id, *sorted(document_ids or ()))
         signature = hash(tuple(item.get("id", index) for index, item in enumerate(chunks)))
         cached = self._tfidf_cache.get(cache_key)
         try:
@@ -122,13 +126,19 @@ class HybridRetriever:
         return scores / maximum if maximum > 0 else scores
 
     async def search(
-        self, query: str, top_k: int, document_ids: list[str] | None = None
+        self,
+        query: str,
+        top_k: int,
+        document_ids: list[str] | None = None,
+        workspace_id: str = "default",
     ) -> tuple[list[RetrievedChunk], str]:
-        chunks = self.db.get_chunks(document_ids)
+        chunks = self.db.get_chunks(document_ids, workspace_id=workspace_id)
         if not chunks:
             return [], "none"
 
-        lexical = self._cached_lexical_scores(query, chunks, document_ids)
+        lexical = self._cached_lexical_scores(
+            query, chunks, document_ids, workspace_id=workspace_id
+        )
         final = lexical.copy()
         mode = "tfidf"
 
